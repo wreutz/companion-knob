@@ -1,7 +1,7 @@
 # Companion Knob
 
-One high-resolution **Grayhill 61K256** encoder (1024 counts per turn, no detents) as a USB MIDI
-surface for **Bitfocus Companion**. Its main purpose is to drive **hover & turn** of
+One high-resolution **Grayhill 61K256** encoder (1024 counts per turn, no detents) as a MIDI
+surface for **Bitfocus Companion**. Its main purpose is **hover & turn** of
 [companion-module-uaudio-console](https://github.com/wreutz/companion-module-uaudio-console):
 point the mouse at a knob in UAD Console and turn this one.
 
@@ -10,49 +10,76 @@ It speaks the wire protocol of
 surface module drives it; no extra Companion module is needed.
 
 ```
-61K256 ──A/B (5 V)──▶ dividers ──▶ XIAO RP2040 ──USB MIDI──▶ EN16 surface module
+61K256 ──A/B──▶ microcontroller ──USB MIDI (or BLE MIDI)──▶ EN16 surface module
                                                               │ rotate left/right
                                                               ▼
               Companion button "hover & turn" (uaudio module) ──▶ UAD Hover & Turn app ──▶ UAD Console
 ```
 
-## Parts
+## Boards
 
-- Grayhill 61K256 (pin version: pins `G B A +`)
-- Seeed Studio XIAO RP2040 (USB-C, on-board RGB LED)
-- 2 × 10 kΩ, 2 × 18 kΩ resistors (voltage dividers 5 V → 3.2 V), optional 100 nF
-- USB-C cable, enclosure and knob of your choice
+PlatformIO project, one environment per board:
 
-Wiring and mechanical data: [docs/wiring.md](docs/wiring.md).
+| Env | Board | Link to the Mac | Encoder wiring |
+|---|---|---|---|
+| `micro` (default) | Arduino Micro (ATmega32U4) | **USB MIDI** | **direct** (5 V logic) |
+| `xiao_rp2040` | Seeed XIAO RP2040 | USB MIDI | voltage dividers (3.3 V) |
+| `xiao_esp32s3` | Seeed XIAO ESP32S3 | USB MIDI | voltage dividers (3.3 V) |
+| `esp32_nodemcu` | Joy-IT SBC-NodeMCU-ESP32 (ESP32-WROOM-32) | BLE MIDI | voltage dividers (3.3 V) |
+| `esp32_devkit` | ESP32 DevKit (ESP32-WROOM-32) | BLE MIDI | voltage dividers (3.3 V) |
 
-## Firmware
+**Recommended: Arduino Micro.** It is a class-compliant USB MIDI device, and its 5 V inputs take
+the 61K's 5 V push-pull outputs directly: four wires, no resistors.
 
-1. Arduino IDE → Boards Manager URL
-   `https://github.com/earlephilhower/arduino-pico/releases/download/global/package_rp2040_index.json`,
-   install **Raspberry Pi Pico/RP2040/RP2350** (Earle Philhower).
-2. Libraries: **MIDI Library** (FortySevenEffects) and **Adafruit NeoPixel**.
-   Adafruit TinyUSB comes with the core.
-3. Board **Seeed XIAO RP2040**, *Tools → USB Stack → Adafruit TinyUSB*.
-4. Open `firmware/companion-knob/companion-knob.ino` and upload. The first time, hold **BOOT**
-   while plugging in.
+The ESP32-WROOM-32 boards have **no native USB**: their USB port is a USB-serial chip for
+flashing. They can only be a MIDI device over Bluetooth LE: pairing in Audio MIDI Setup, more
+latency, and macOS doesn't always reconnect by itself. Use them only if you want the knob wireless
+(and then think about power).
 
-After that, macOS shows a MIDI device **Companion Knob** (Audio MIDI Setup → MIDI Studio).
+Wiring for every board: [docs/wiring.md](docs/wiring.md).
+
+## Build and upload
+
+Install [PlatformIO](https://platformio.org/) (VS Code extension or `pip install platformio`), then:
+
+```bash
+pio run -e micro -t upload
+```
+
+(Other boards: replace `micro` with the env name. XIAO ESP32S3: hold **BOOT** while plugging in
+for the first and every later upload, because the firmware uses the USB port for MIDI.
+XIAO RP2040: if the upload doesn't find the board, hold **BOOT** while plugging in.)
+
+Host tests of the encoder logic and the BLE MIDI packet format:
+
+```bash
+pio test -e native
+```
+
+After uploading, macOS shows a MIDI device **Companion Knob** (Audio MIDI Setup → MIDI Studio).
+On the Arduino Micro the device keeps its name "Companion Knob" but the manufacturer is "Arduino".
 Check with MIDI Monitor: turning sends `CC 0` value 65 (clockwise) / 63 on channel 1, and on
-connect it sends `CC 126` (hello).
+connect `CC 126` (hello).
 
-Settings are at the top of the sketch (`makeSettings()`):
+BLE boards: Audio MIDI Setup → MIDI Studio → Bluetooth icon → *Companion Knob* → Connect.
+
+## Settings
+
+In `src/config.h`:
 
 | Setting | Default | Meaning |
 |---|---|---|
 | `divisor` | 16 | counts per step when turning slowly → 64 steps per turn |
 | `fastDivisor` | 4 | counts per step at full speed → 256 steps per turn (acceleration) |
-| `accelStart` / `accelFull` | 600 / 3000 | speed range (counts/s) where the acceleration ramps up |
+| `accelStart` / `accelFull` | 600 / 3000 | speed range (counts/s) over which acceleration ramps up |
 | `maxStepsPerTick` | 1 | max steps per 4 ms (= 250 steps/s), protects Companion from floods |
 | `maxBacklog` | 16 | steps kept for later when turning faster than that; the rest is dropped |
 | `reverse` | false | flip the direction |
 
-Each step is sent as **its own** MIDI message (value 64 ± 1). Companion's rotate actions — and
-the uaudio hover & turn action — only ever move by ±1 per event, so a bundled value like 64 + 5 would
+Pins and LED per board are build flags in `platformio.ini`.
+
+Each step is sent as **its own** MIDI message (value 64 ± 1). Companion's rotate actions, and
+the uaudio hover & turn action, only ever move by ±1 per event, so a bundled value like 64 + 5 would
 be lost.
 
 ## Companion setup
@@ -67,9 +94,10 @@ variables, so set it for the GUI session and then quit and restart Companion:
 launchctl setenv COMPANION_GRID_MIDI_MATCH 'grid|intech|knob'
 ```
 
-(Lasts until logout; `launchctl unsetenv COMPANION_GRID_MIDI_MATCH` removes it.) Then the knob shows up as an "EN16" surface; its encoder is control **0/0** (top-left button of
-the page). Companion scans for surfaces when a USB device listed by the module appears, so with an
-EN16 plugged in (or after *Rescan USB* in Companion) the knob is found.
+(Lasts until logout; `launchctl unsetenv COMPANION_GRID_MIDI_MATCH` removes it.) Then the knob
+shows up as an "EN16" surface; its encoder is control **0/0** (top-left button of the page).
+Companion scans for surfaces when a USB device listed by the module appears, so with an EN16
+plugged in (or after *Rescan USB* in Companion) the knob is found.
 
 ### Button
 
@@ -77,27 +105,17 @@ On the knob's button, use the uaudio module's **Hover & turn** preset
 (*rotate left* → `hover_turn` −1, *rotate right* → +1). Its "fine" mode (`hover_fine`) can be
 toggled from any other button (Stream Deck, EN16), since this knob has no push button.
 
-Feel is tuned in two places:
+The feel is tuned in two places:
 
 - **here** (`divisor`, acceleration): how many steps a turn produces,
 - **uaudio module** settings `hoverPx` / `hoverFinePx`: how many pixels one step drags (default 3 / 1).
 
-The 61K's resolution makes 1 px per step meaningful: e.g. `hoverPx` 2 and `divisor` 16 = 128 px
-per turn.
-
 ## LED
 
-The XIAO's on-board RGB LED shows the Companion button colour (the module sends LED 0 on MIDI
-ch 14/15/16, blue last). Dim blue = waiting for Companion. Disable with `USE_LED 0`.
-
-## Tests
-
-```bash
-make test
-```
-
-runs the quadrature/step logic (`firmware/companion-knob/knob_logic.h`) on the host.
+The board LED shows the Companion button colour (the module sends LED 0 on MIDI ch 14/15/16,
+blue last). XIAO RP2040: full colour (on-board NeoPixel). Other boards: single-colour LED,
+brightness = brightest channel (Micro: `L` LED on pin 13). Dim = waiting for Companion.
 
 ## Status
 
-Logic tested on the host only. Not yet compiled for the RP2040 nor tried on hardware.
+All five environments build, host tests pass. Not yet tried on hardware.
